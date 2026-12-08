@@ -18,8 +18,7 @@ on:
         default: latest
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 env:
   INPUTS_DRY_RUN: ${{ inputs.dry-run }}
@@ -73,6 +72,9 @@ jobs:
     needs: check-versions
     if: ${{ needs.check-versions.outputs.do-release == 'true' }}
     environment: npm
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
