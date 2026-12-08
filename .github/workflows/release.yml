@@ -20,6 +20,11 @@ on:
 # Deny token permissions by default; each job grants only what it needs.
 permissions: {}
 
+# Serialize releases across refs and tags; never cancel an in-progress publish.
+concurrency:
+  group: cap-js-release-${{ github.repository }}
+  cancel-in-progress: false
+
 env:
   INPUTS_DRY_RUN: ${{ inputs.dry-run }}
   INPUTS_TAG: ${{ inputs.tag }}
@@ -28,6 +33,7 @@ env:
 jobs:
   check-versions:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read # Checkout only; no write permissions or OIDC access.
     outputs:
@@ -73,6 +79,7 @@ jobs:
 
   prepare-package:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: check-versions
     if: ${{ needs.check-versions.outputs.do-release == 'true' }}
     permissions:
@@ -119,6 +126,7 @@ jobs:
 
   publish-npm:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: prepare-package
     environment: npm
     permissions:
@@ -162,6 +170,7 @@ jobs:
 
   create-release:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: [prepare-package, publish-npm]
     if: ${{ !inputs.dry-run }}
     permissions:
