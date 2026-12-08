@@ -14,7 +14,7 @@ permissions:
   pull-requests: write
 
 env:
-  INPUTS_INCREMENT: ${{ github.event.inputs.increment }}
+  INPUTS_INCREMENT: ${{ inputs.increment }}
   CHANGELOG_FILE: CHANGELOG.md
 
 
@@ -35,7 +35,12 @@ jobs:
     - name: Increment version
       id: increment-version
       run: |
-        npm version $INPUTS_INCREMENT --no-git-tag-version
+        case "$INPUTS_INCREMENT" in
+          major|minor|patch) ;;
+          *) echo "::error::Invalid increment: expected major, minor, or patch"; exit 1 ;;
+        esac
+
+        npm version "$INPUTS_INCREMENT" --no-git-tag-version
         echo "new-version=$(npm pkg get version | tr -d '"')" >> $GITHUB_OUTPUT
 
     # -i for in-place editing, -E for extended regex including \s for whitespace
