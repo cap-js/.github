@@ -47,6 +47,7 @@ jobs:
         with:
           node-version: 26
           registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
 
       - name: Install npm 12
         run: npm install --global --ignore-scripts npm@12
@@ -95,6 +96,7 @@ jobs:
         with:
           node-version: 26
           registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
 
       - name: Install npm 12
         run: npm install --global --ignore-scripts npm@12
@@ -138,6 +140,7 @@ jobs:
         with:
           node-version: 26
           registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
 
       - name: Install npm 12
         run: npm install --global --ignore-scripts npm@12
@@ -192,3 +195,4 @@ jobs:
         with:
           tag: 'v${{ needs.prepare-package.outputs.version }}'
           body: '${{ steps.parse-changelog.outputs.body }}'
+          commit: ${{ github.sha }}
