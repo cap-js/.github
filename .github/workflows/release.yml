@@ -17,8 +17,13 @@ on:
         type: string
         default: latest
 
-permissions:
-  contents: read
+# Deny token permissions by default; each job grants only what it needs.
+permissions: {}
+
+# Serialize releases across refs and tags; never cancel an in-progress publish.
+concurrency:
+  group: cap-js-release-${{ github.repository }}
+  cancel-in-progress: false
 
 env:
   INPUTS_DRY_RUN: ${{ inputs.dry-run }}
@@ -28,18 +33,24 @@ env:
 jobs:
   check-versions:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # Checkout only; no write permissions or OIDC access.
     outputs:
       do-release: ${{ steps.check-versions.outputs.do-release }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
 
       - name: Install npm 12
-        run: npm install --global npm@12
+        run: npm install --global --ignore-scripts npm@12
 
       - name: Check Versions
         id: check-versions
@@ -57,9 +68,9 @@ jobs:
           echo "Local version: $local_version"
           echo "NPM version: $npm_version"
 
-          npm install -g semver
-
-          if semver -r ">${npm_version}" "${local_version}"; then
+          # Version sorting is intended for stable x.y.z versions, not full SemVer.
+          if [ "$local_version" != "$npm_version" ] &&
+             printf '%s\n' "$npm_version" "$local_version" | sort -V -C; then
             echo "Local version is greater than npm version: run release"
             echo "do-release=true" >> $GITHUB_OUTPUT
           else
@@ -67,48 +78,121 @@ jobs:
             echo "do-release=false" >> $GITHUB_OUTPUT
           fi
 
-  publish-npm:
+  prepare-package:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: check-versions
     if: ${{ needs.check-versions.outputs.do-release == 'true' }}
-    environment: npm
     permissions:
-      contents: write
-      id-token: write
+      contents: read # Checkout only; package scripts cannot use write permissions or OIDC.
+    outputs:
+      version: ${{ steps.get-version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
 
       - name: Install npm 12
-        run: npm install --global npm@12
+        run: npm install --global --ignore-scripts npm@12
 
       - name: Run Unit Tests
         run: |
           npm ci
           npm run test
 
-      - name: Publish to npm
-        run: npm publish --tag $INPUTS_TAG --access public --provenance --dry-run $INPUTS_DRY_RUN
+      # Run packaging hooks only on this read-only runner, without publish credentials.
+      - name: Pack npm package
+        run: |
+          mkdir -p "$RUNNER_TEMP/npm-package"
+          npm run prepublishOnly --if-present
+          npm pack --pack-destination "$RUNNER_TEMP/npm-package"
 
       - name: Get Version
         id: get-version
         run: |
           echo "version=$(npm pkg get version | tr -d '"')" >> $GITHUB_OUTPUT
 
+      - name: Upload npm package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: prepare-package
+    environment: npm
+    permissions:
+      contents: none # Publishing the tarball requires no repository access.
+      id-token: write # npm trusted publishing and provenance.
+    steps:
+      # No checkout, dependency installation, or package scripts on this runner.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org/
+          package-manager-cache: false
+
+      - name: Install npm 12
+        run: npm install --global --ignore-scripts npm@12
+
+      - name: Download npm package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm-package
+
+      - name: Publish to npm
+        run: |
+          case "$INPUTS_TAG" in
+            latest|next) ;;
+            *) echo "::error::Invalid tag: expected latest or next"; exit 1 ;;
+          esac
+          case "$INPUTS_DRY_RUN" in
+            true|false) ;;
+            *) echo "::error::Invalid dry-run: expected true or false"; exit 1 ;;
+          esac
+
+          shopt -s nullglob
+          packages=("$RUNNER_TEMP"/npm-package/*.tgz)
+          if [ "${#packages[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one npm package tarball"
+            exit 1
+          fi
+
+          npm publish "${packages[0]}" --ignore-scripts --tag="$INPUTS_TAG" --access public --provenance --dry-run="$INPUTS_DRY_RUN"
+
+  create-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [prepare-package, publish-npm]
+    if: ${{ !inputs.dry-run }}
+    permissions:
+      contents: write # Create the GitHub release and its tag; no OIDC access.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Parse CHANGELOG.md
         id: parse-changelog
         uses: schwma/parse-changelog-action@7676697ef5e08612fa8b30b385cc318d29b71567 # v1.2.1
         with:
-          version: '${{ steps.get-version.outputs.version }}'
+          version: '${{ needs.prepare-package.outputs.version }}'
           title-regex: '^##\s+\[\d.*$'
 
       - name: Create a GitHub release
-        if: ${{ !inputs.dry-run }}
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1.21.0
         with:
-          tag: 'v${{ steps.get-version.outputs.version }}'
+          tag: 'v${{ needs.prepare-package.outputs.version }}'
           body: '${{ steps.parse-changelog.outputs.body }}'
+          commit: ${{ github.sha }}

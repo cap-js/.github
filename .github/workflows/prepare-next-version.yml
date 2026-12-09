@@ -14,15 +14,18 @@ permissions:
   pull-requests: write
 
 env:
-  INPUTS_INCREMENT: ${{ github.event.inputs.increment }}
+  INPUTS_INCREMENT: ${{ inputs.increment }}
   CHANGELOG_FILE: CHANGELOG.md
 
 
 jobs:
   create-pr:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
@@ -30,13 +33,19 @@ jobs:
         registry-url: https://registry.npmjs.org/
 
     - name: Install npm 12
-      run: npm install --global npm@12
+      run: npm install --global --ignore-scripts npm@12
 
     - name: Increment version
       id: increment-version
       run: |
-        npm version $INPUTS_INCREMENT --no-git-tag-version
-        echo "new-version=$(npm pkg get version | tr -d '"')" >> $GITHUB_OUTPUT
+        case "$INPUTS_INCREMENT" in
+          major|minor|patch) ;;
+          *) echo "::error::Invalid increment: expected major, minor, or patch"; exit 1 ;;
+        esac
+
+        # Do not run repository lifecycle hooks or npm extensions with write permissions.
+        npm version "$INPUTS_INCREMENT" --no-git-tag-version --ignore-scripts
+        echo "new-version=$(npm pkg get version --ignore-scripts | tr -d '"')" >> $GITHUB_OUTPUT
 
     # -i for in-place editing, -E for extended regex including \s for whitespace
     # double quotes needed for sed to work with variable replacement
